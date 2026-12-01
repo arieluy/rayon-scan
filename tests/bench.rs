@@ -5,66 +5,52 @@ mod common;
 
 extern crate test;
 
-use common::{scan_matmul, scan_parallel, scan_sequential, Procs};
-use std::time::{Duration, Instant};
+use common::{scan_add, scan_matmul, Procs};
 
-/******* Addition with artificial delay *******/
-
-const DELAY: Duration = Duration::from_nanos(10);
-fn wait() -> i32 {
-    let time = Instant::now();
-
-    let mut sum = 0;
-    while time.elapsed() < DELAY {
-        sum += 1;
-    }
-    sum
-}
-
-fn scan_add(procs: Procs) -> Vec<i32> {
-    let init = || 2;
-    let id = 0;
-
-    match procs {
-        Procs::Sequential => {
-            let f = |state: &mut i32, x: &i32| {
-                test::black_box(wait());
-                *state += x;
-                Some(*state)
-            };
-            scan_sequential(init, id, f)
-        }
-        Procs::Parallel => {
-            let f = |x: &i32, y: &i32| {
-                test::black_box(wait());
-                *x + *y
-            };
-            scan_parallel(init, id, f)
-        }
-    }
-}
-
-#[test]
-fn test_scan_add() {
-    assert_eq!(scan_add(Procs::Sequential), scan_add(Procs::Parallel));
-}
+const SMALL_SIZE: usize = 10000;
+const LARGE_SIZE: usize = 1 << 22; // ~4 million
 
 #[bench]
 fn scan_add_sequential(b: &mut test::Bencher) {
-    b.iter(|| scan_add(Procs::Sequential));
+    b.iter(|| scan_add(Procs::Sequential, SMALL_SIZE));
 }
 
 #[bench]
 fn scan_add_parallel(b: &mut test::Bencher) {
-    b.iter(|| scan_add(Procs::Parallel));
+    b.iter(|| scan_add(Procs::Parallel, SMALL_SIZE));
+}
+
+#[bench]
+fn scan_add_parallel_unindexed(b: &mut test::Bencher) {
+    b.iter(|| scan_add(Procs::ParallelUnindexed, SMALL_SIZE));
+}
+
+#[bench]
+fn scan_add_large_sequential(b: &mut test::Bencher) {
+    b.iter(|| scan_add(Procs::Sequential, LARGE_SIZE));
+}
+
+#[bench]
+fn scan_add_large_parallel(b: &mut test::Bencher) {
+    b.iter(|| scan_add(Procs::Parallel, LARGE_SIZE));
+}
+
+#[bench]
+fn scan_add_large_parallel_unindexed(b: &mut test::Bencher) {
+    b.iter(|| scan_add(Procs::ParallelUnindexed, LARGE_SIZE));
 }
 
 #[bench]
 fn scan_matmul_sequential(b: &mut test::Bencher) {
-    b.iter(|| scan_matmul(Procs::Sequential, 50));
+    b.iter(|| scan_matmul(Procs::Sequential, 50, SMALL_SIZE));
 }
 
 #[bench]
 fn scan_matmul_parallel(b: &mut test::Bencher) {
-    b.iter(|| scan_matmul(Procs::Parallel, 50));
+    b.iter(|| scan_matmul(Procs::Parallel, 50, SMALL_SIZE));
+}
+
+#[bench]
+fn scan_matmul_parallel_unindexed(b: &mut test::Bencher) {
+    b.iter(|| scan_matmul(Procs::ParallelUnindexed, 50, SMALL_SIZE));
 }
