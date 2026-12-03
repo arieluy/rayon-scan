@@ -175,6 +175,9 @@ impl<T> Reducer<LinkedList<T>> for ScanP1Reducer {
 pub struct Scan<T, P> {
     data: Vec<Vec<T>>,
     offsets: Vec<T>,
+    // starts[i] is the global index of data[i][0]; starts[data.len()] is the
+    // total length. Lets phase 2 split at any index, not only chunk boundaries.
+    starts: Vec<usize>,
     scan_op: P,
 }
 
@@ -184,9 +187,17 @@ where
     P: Fn(&T, &T) -> T + Send + Sync,
 {
     pub(super) fn new(data: Vec<Vec<T>>, offsets: Vec<T>, scan_op: P) -> Self {
+        let mut starts = Vec::with_capacity(data.len() + 1);
+        let mut start = 0;
+        starts.push(start);
+        for chunk in &data {
+            start += chunk.len();
+            starts.push(start);
+        }
         Scan {
             data,
             offsets,
+            starts,
             scan_op,
         }
     }
@@ -203,67 +214,190 @@ where
     where
         C: UnindexedConsumer<Self::Item>,
     {
-        bridge_unindexed(
-            ScanP2Producer {
-                data: &self.data,
-                offsets: &self.offsets,
-                scan_op: &self.scan_op,
-            },
-            consumer,
-        )
+        bridge(self, consumer)
+    }
+
+    fn opt_len(&self) -> Option<usize> {
+        Some(self.len())
     }
 }
 
-struct ScanP2Producer<'a, T, P> {
-    data: &'a [Vec<T>],
-    offsets: &'a [T],
-    scan_op: &'a P,
-}
-
-impl<'a, T, P> ScanP2Producer<'a, T, P>
+impl<T, P> IndexedParallelIterator for Scan<T, P>
 where
     T: Send + Sync,
     P: Fn(&T, &T) -> T + Send + Sync,
 {
-    pub(super) fn new(data: &'a [Vec<T>], offsets: &'a [T], scan_op: &'a P) -> Self {
-        ScanP2Producer {
-            data,
-            offsets,
-            scan_op,
-        }
+    fn len(&self) -> usize {
+        // `starts` always has at least one element (the leading 0).
+        *self.starts.last().unwrap()
+    }
+
+    fn drive<C>(self, consumer: C) -> C::Result
+    where
+        C: Consumer<Self::Item>,
+    {
+        bridge(self, consumer)
+    }
+
+    fn with_producer<CB>(self, callback: CB) -> CB::Output
+    where
+        CB: ProducerCallback<Self::Item>,
+    {
+        let len = self.len();
+        // Don't split phase 2 more finely than phase 1 was split: the
+        // average chunk size reflects the granularity the caller asked for
+        // (e.g. via `with_min_len` on the input). Cap it so that a few large
+        // chunks still leave enough pieces to balance across the pool.
+        let avg_chunk = len / self.data.len().max(1);
+        let balance_cap = len / (4 * rayon::current_num_threads());
+        let min_len = avg_chunk.min(balance_cap).max(1);
+        callback.callback(ScanP2Producer {
+            data: &self.data,
+            offsets: &self.offsets,
+            starts: &self.starts,
+            lo: 0,
+            hi: len,
+            min_len,
+            scan_op: &self.scan_op,
+        })
     }
 }
 
-impl<'a, T, P> UnindexedProducer for ScanP2Producer<'a, T, P>
+/// Produces the global index range `lo..hi` of the final scan. Item `g` in
+/// chunk `c` is `scan_op(offsets[c], data[c][g - starts[c]])`.
+struct ScanP2Producer<'a, T, P> {
+    data: &'a [Vec<T>],
+    offsets: &'a [T],
+    starts: &'a [usize],
+    lo: usize,
+    hi: usize,
+    min_len: usize,
+    scan_op: &'a P,
+}
+
+// Manual impls: derive would require `T: Copy` and `P: Copy`.
+impl<'a, T, P> Clone for ScanP2Producer<'a, T, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, T, P> Copy for ScanP2Producer<'a, T, P> {}
+
+impl<'a, T, P> ScanP2Producer<'a, T, P> {
+    /// Index of the chunk containing global index `g` (requires `g < len`).
+    fn chunk_of(&self, g: usize) -> usize {
+        self.starts.partition_point(|&s| s <= g) - 1
+    }
+}
+
+impl<'a, T, P> Producer for ScanP2Producer<'a, T, P>
 where
     T: Send + Sync,
     P: Fn(&T, &T) -> T + Send + Sync,
 {
     type Item = T;
+    type IntoIter = ScanP2Iter<'a, T, P>;
 
-    fn split(self) -> (Self, Option<Self>) {
-        let mid = self.data.len() / 2;
-        if mid == 0 {
-            return (self, None);
+    fn into_iter(self) -> Self::IntoIter {
+        let (front, back) = if self.lo < self.hi {
+            (self.chunk_of(self.lo), self.chunk_of(self.hi - 1))
+        } else {
+            (0, 0)
+        };
+        ScanP2Iter {
+            producer: self,
+            front,
+            back,
         }
-        let (data_l, data_r) = self.data.split_at(mid);
-        let (offsets_l, offsets_r) = self.offsets.split_at(mid);
+    }
 
+    fn min_len(&self) -> usize {
+        self.min_len
+    }
+
+    fn split_at(self, index: usize) -> (Self, Self) {
+        let mid = self.lo + index;
         (
-            ScanP2Producer::new(data_l, offsets_l, self.scan_op),
-            Some(ScanP2Producer::new(data_r, offsets_r, self.scan_op)),
+            ScanP2Producer { hi: mid, ..self },
+            ScanP2Producer { lo: mid, ..self },
         )
     }
 
-    fn fold_with<F>(self, folder: F) -> F
+    // Fast path used by most consumers: one `consume_iter` per chunk, over a
+    // plain slice iterator with an exact size hint.
+    fn fold_with<F>(self, mut folder: F) -> F
     where
         F: Folder<Self::Item>,
     {
-        let iter = self
-            .data
-            .iter()
-            .zip(self.offsets.iter())
-            .flat_map(|(chunk, offset)| chunk.iter().map(|x| (self.scan_op)(offset, x)));
-        folder.consume_iter(iter)
+        if self.lo >= self.hi {
+            return folder;
+        }
+        let scan_op = self.scan_op;
+        let mut chunk = self.chunk_of(self.lo);
+        let mut g = self.lo;
+        while g < self.hi && !folder.full() {
+            let start = self.starts[chunk];
+            let end = self.starts[chunk + 1].min(self.hi);
+            let offset = &self.offsets[chunk];
+            let items = &self.data[chunk][g - start..end - start];
+            folder = folder.consume_iter(items.iter().map(|x| scan_op(offset, x)));
+            g = end;
+            chunk += 1;
+        }
+        folder
     }
 }
+
+/// Sequential iterator over a `ScanP2Producer`'s range, used by adaptors that
+/// need `Producer::into_iter` (e.g. `zip`, `rev`).
+struct ScanP2Iter<'a, T, P> {
+    producer: ScanP2Producer<'a, T, P>,
+    front: usize, // chunk containing `producer.lo`
+    back: usize,  // chunk containing `producer.hi - 1`
+}
+
+impl<'a, T, P> Iterator for ScanP2Iter<'a, T, P>
+where
+    P: Fn(&T, &T) -> T,
+{
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        let p = &mut self.producer;
+        if p.lo >= p.hi {
+            return None;
+        }
+        while p.lo >= p.starts[self.front + 1] {
+            self.front += 1;
+        }
+        let x = &p.data[self.front][p.lo - p.starts[self.front]];
+        p.lo += 1;
+        Some((p.scan_op)(&p.offsets[self.front], x))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.producer.hi - self.producer.lo;
+        (n, Some(n))
+    }
+}
+
+impl<'a, T, P> DoubleEndedIterator for ScanP2Iter<'a, T, P>
+where
+    P: Fn(&T, &T) -> T,
+{
+    fn next_back(&mut self) -> Option<T> {
+        let p = &mut self.producer;
+        if p.lo >= p.hi {
+            return None;
+        }
+        p.hi -= 1;
+        while p.hi < p.starts[self.back] {
+            self.back -= 1;
+        }
+        let x = &p.data[self.back][p.hi - p.starts[self.back]];
+        Some((p.scan_op)(&p.offsets[self.back], x))
+    }
+}
+
+impl<'a, T, P> ExactSizeIterator for ScanP2Iter<'a, T, P> where P: Fn(&T, &T) -> T {}
