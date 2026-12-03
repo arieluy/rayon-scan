@@ -70,3 +70,33 @@ fn test_scan_split_shapes() {
         assert_eq!(got, want, "flat_map_iter len={len}");
     }
 }
+
+#[test]
+fn test_scan_slow_op_many_chunks() {
+    // A slow, non-commutative op with one-element chunks: the offset
+    // offset computation exceeds its sequential time budget and goes parallel, and
+    // any misordered offset changes the output.
+    use std::time::{Duration, Instant};
+    let slow_concat = |a: &String, b: &String| {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_micros(2) {}
+        format!("{a}{b}")
+    };
+    let v: Vec<String> = (0..3000)
+        .map(|i| ((b'a' + (i % 26) as u8) as char).to_string())
+        .collect();
+    let want: Vec<String> = v
+        .iter()
+        .scan(String::new(), |s, x| {
+            s.push_str(x);
+            Some(s.clone())
+        })
+        .collect();
+    let got: Vec<String> = v
+        .par_iter()
+        .cloned()
+        .with_max_len(1)
+        .scan(slow_concat, String::new())
+        .collect();
+    assert_eq!(got, want);
+}

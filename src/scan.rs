@@ -1,7 +1,7 @@
 use rayon::iter::plumbing::*;
 use rayon::prelude::*;
 use std::collections::LinkedList;
-use std::usize;
+use std::time::{Duration, Instant};
 
 pub(super) fn scan<PI, P, T>(pi: PI, scan_op: P, id: T) -> Scan<T, P>
 where
@@ -10,28 +10,115 @@ where
     T: Send + Sync,
 {
     let list = scan_p1(pi, &scan_op);
-    let data = list.into_iter().collect();
+    let data: Vec<Vec<T>> = list.into_iter().collect();
     let offsets = compute_offsets(&data, &scan_op, id);
     Scan::new(data, offsets, scan_op)
 }
 
-// Compute the offset for each chunk by performing another sequential scan
-// on the last value of each chunk
-fn compute_offsets<'a, P, T>(data: &Vec<Vec<T>>, scan_op: &'a P, id: T) -> Vec<T>
+// The offsets are computed sequentially until this much time has passed, and
+// the rest in parallel. With cheap ops (e.g. integer addition) the sequential
+// loop finishes well inside the budget, so we never pay tens of microseconds
+// to wake the thread pool for a few microseconds of work. With expensive ops
+// (e.g. matrix products) we switch to parallel after a bounded delay.
+const PARALLEL_AFTER: Duration = Duration::from_micros(50);
+
+// After the first few iterations, only read the clock this often. Must be a
+// power of two.
+const CLOCK_CHECK_INTERVAL: usize = 16;
+
+// Compute the offset of each chunk: `offsets[i]` is the reduction of every
+// element before chunk `i`, i.e. an exclusive scan over the chunk totals (the
+// last value of each chunk). `offsets[0]` is `id`.
+fn compute_offsets<P, T>(data: &[Vec<T>], scan_op: &P, id: T) -> Vec<T>
 where
-    P: Fn(&T, &T) -> T,
+    P: Fn(&T, &T) -> T + Sync,
+    T: Send + Sync,
 {
-    let mut offsets: Vec<T> = Vec::with_capacity(data.len());
+    let num_chunks = data.len();
+    let mut offsets: Vec<T> = Vec::with_capacity(num_chunks);
+    if num_chunks == 0 {
+        return offsets;
+    }
     offsets.push(id);
 
-    for it in data {
-        // offsets is never empty because we already pushed id to it
-        let last = offsets.last().unwrap();
-        // `it` can never be empty due to implementation of ScanP1Folder
-        let next: T = (scan_op)(last, &it.last().unwrap());
+    let start = Instant::now();
+    while offsets.len() < num_chunks {
+        let i = offsets.len();
+        let next = scan_op(&offsets[i - 1], chunk_total(&data[i - 1]));
         offsets.push(next);
+        let check_clock = i.is_power_of_two() || i & (CLOCK_CHECK_INTERVAL - 1) == 0;
+        if check_clock && start.elapsed() > PARALLEL_AFTER {
+            break;
+        }
+    }
+
+    let done = offsets.len();
+    if done < num_chunks {
+        let rest = offsets_parallel(&data[done - 1..num_chunks - 1], &offsets[done - 1], scan_op);
+        offsets.extend(rest);
     }
     offsets
+}
+
+// Given chunks `c[0..m]` and a starting offset `base`, returns `out[0..m]`
+// with `out[j] = base ⊕ total(c[0]) ⊕ ... ⊕ total(c[j])`.
+//
+// Blocked parallel scan: reduce blocks of chunk totals in parallel, scan the
+// block sums sequentially, then scan within each block in parallel. With
+// blocks of about sqrt(2m) chunks, the sequential part is O(sqrt(m)) ops.
+fn offsets_parallel<P, T>(chunks: &[Vec<T>], base: &T, scan_op: &P) -> Vec<T>
+where
+    P: Fn(&T, &T) -> T + Sync,
+    T: Send + Sync,
+{
+    // At least 2, so that every block except the last has an owned sum
+    // (`T` isn't `Clone`). The last block's sum is never needed.
+    if chunks.is_empty() {
+        return Vec::new();
+    }
+    let block_len = (((2 * chunks.len()) as f64).sqrt() as usize).max(2);
+    let blocks: Vec<&[Vec<T>]> = chunks.chunks(block_len).collect();
+
+    let sums: Vec<T> = blocks[..blocks.len() - 1]
+        .par_iter()
+        .map(|block| {
+            let mut acc = scan_op(chunk_total(&block[0]), chunk_total(&block[1]));
+            for chunk in &block[2..] {
+                acc = scan_op(&acc, chunk_total(chunk));
+            }
+            acc
+        })
+        .collect();
+
+    // block_prefixes[b] is the offset before block b + 1.
+    let mut block_prefixes: Vec<T> = Vec::with_capacity(sums.len());
+    for sum in &sums {
+        let prev = block_prefixes.last().unwrap_or(base);
+        let next = scan_op(prev, sum);
+        block_prefixes.push(next);
+    }
+
+    let parts: Vec<Vec<T>> = blocks
+        .par_iter()
+        .enumerate()
+        .map(|(b, block)| {
+            let block_base = if b == 0 { base } else { &block_prefixes[b - 1] };
+            let mut out: Vec<T> = Vec::with_capacity(block.len());
+            for chunk in block.iter() {
+                let prev = out.last().unwrap_or(block_base);
+                let next = scan_op(prev, chunk_total(chunk));
+                out.push(next);
+            }
+            out
+        })
+        .collect();
+    parts.into_iter().flatten().collect()
+}
+
+fn chunk_total<T>(chunk: &[T]) -> &T {
+    chunk
+        .last()
+        .expect("chunks are never empty: ScanP1Folder::complete drops empty ones")
 }
 
 /******* scan part 1: consumer ******/
@@ -401,3 +488,27 @@ where
 }
 
 impl<'a, T, P> ExactSizeIterator for ScanP2Iter<'a, T, P> where P: Fn(&T, &T) -> T {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_parallel_matches_sequential() {
+        // Non-commutative op, so misordered blocks show up.
+        let concat = |a: &String, b: &String| format!("{a}{b}");
+        for m in 0..300 {
+            let chunks: Vec<Vec<String>> = (0..m)
+                .map(|i| vec![String::new(), format!("{},", i)])
+                .collect();
+            let base = String::from("base:");
+            let mut want = Vec::new();
+            let mut acc = base.clone();
+            for c in &chunks {
+                acc = concat(&acc, c.last().unwrap());
+                want.push(acc.clone());
+            }
+            assert_eq!(offsets_parallel(&chunks, &base, &concat), want, "m={m}");
+        }
+    }
+}
