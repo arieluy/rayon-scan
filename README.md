@@ -28,9 +28,9 @@ assert_eq!(partial_sums, vec![1, 3, 6, 10, 15]);
 
 ## Performance
 
-For a regular prefix sum or product on ints, the parallel overhead is too much to see any improvement with the parallel version. However, sufficently complex operations such as large matrix multiplications can see large performance benefits. 
+Parallel scan does about twice the work of a sequential scan (each element is combined once in each of two passes), so the best-case speedup is roughly half the number of cores. For cheap operations such as a prefix sum on ints, it pays off only for large inputs (on the order of millions of elements), since memory bandwidth and scheduling overhead dominate. More expensive operations, such as matrix multiplications, benefit at much smaller sizes.
 
-In order to maximize performance, it is a good idea to limit the amount of splitting, for example by using `.with_min_len()`. Parallel scan has a sequential section which takes linear time in the number of splits.
+Each split of the input adds a little overhead, so it can help to limit splitting, for example with `.with_min_len()`. The offsets between pieces are computed sequentially when the operation is cheap and in parallel when it is expensive.
 
 See https://github.com/rayon-rs/rayon/pull/1036/ for more details on implementation and performance.
 
