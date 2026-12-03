@@ -123,6 +123,30 @@ where
         self
     }
 
+    // Rayon's default `consume_iter` calls `consume` once per item, which moves
+    // `self` by value and re-reads `self.vec.last()` on every element. Instead,
+    // reserve up front and keep the running accumulator in a local.
+    fn consume_iter<I>(mut self, iter: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+    {
+        let mut iter = iter.into_iter();
+        self.vec.reserve(iter.size_hint().0);
+        let mut acc = match self.vec.pop() {
+            Some(last) => last,
+            None => match iter.next() {
+                Some(first) => first,
+                None => return self,
+            },
+        };
+        for item in iter {
+            let next = (self.scan_op)(&acc, &item);
+            self.vec.push(std::mem::replace(&mut acc, next));
+        }
+        self.vec.push(acc);
+        self
+    }
+
     fn complete(self) -> Self::Result {
         let mut list = LinkedList::new();
         if !self.vec.is_empty() {
