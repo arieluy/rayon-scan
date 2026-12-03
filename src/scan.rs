@@ -26,6 +26,10 @@ const PARALLEL_AFTER: Duration = Duration::from_micros(50);
 // power of two.
 const CLOCK_CHECK_INTERVAL: usize = 16;
 
+// `Instant::now()` panics on targets without a clock, such as
+// wasm32-unknown-unknown. There, offsets are always computed sequentially.
+const HAS_CLOCK: bool = !cfg!(all(target_family = "wasm", target_os = "unknown"));
+
 // Compute the offset of each chunk: `offsets[i]` is the reduction of every
 // element before chunk `i`, i.e. an exclusive scan over the chunk totals (the
 // last value of each chunk). `offsets[0]` is `id`.
@@ -41,14 +45,21 @@ where
     }
     offsets.push(id);
 
-    let start = Instant::now();
+    // Only start the clock if going parallel is possible and could help.
+    let start = if HAS_CLOCK && rayon::current_num_threads() > 1 {
+        Some(Instant::now())
+    } else {
+        None
+    };
     while offsets.len() < num_chunks {
         let i = offsets.len();
         let next = scan_op(&offsets[i - 1], chunk_total(&data[i - 1]));
         offsets.push(next);
-        let check_clock = i.is_power_of_two() || i & (CLOCK_CHECK_INTERVAL - 1) == 0;
-        if check_clock && start.elapsed() > PARALLEL_AFTER {
-            break;
+        if let Some(start) = start {
+            let check_clock = i.is_power_of_two() || i & (CLOCK_CHECK_INTERVAL - 1) == 0;
+            if check_clock && start.elapsed() > PARALLEL_AFTER {
+                break;
+            }
         }
     }
 
