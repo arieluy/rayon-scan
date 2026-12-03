@@ -349,7 +349,7 @@ where
         let avg_chunk = len / self.data.len().max(1);
         let balance_cap = len / (4 * rayon::current_num_threads());
         let min_len = avg_chunk.min(balance_cap).max(1);
-        callback.callback(ScanP2Producer {
+        let output = callback.callback(ScanP2Producer {
             data: &self.data,
             offsets: &self.offsets,
             starts: &self.starts,
@@ -357,7 +357,23 @@ where
             hi: len,
             min_len,
             scan_op: &self.scan_op,
-        })
+        });
+        drop_chunks(self.data, len);
+        output
+    }
+}
+
+// Below this many elements, phase-1 data is dropped on the calling thread:
+// waking the pool would cost more than the drops themselves.
+const PARALLEL_DROP_MIN_LEN: usize = 1 << 17;
+
+// Drop phase-1 data. For types with drop glue (`String`, `Box`, matrices, ...)
+// freeing every intermediate value on one thread can take a large share of
+// the whole scan, so do it in parallel for large inputs.
+fn drop_chunks<T: Send>(data: Vec<Vec<T>>, len: usize) {
+    if std::mem::needs_drop::<T>() && len >= PARALLEL_DROP_MIN_LEN {
+        data.into_par_iter()
+            .for_each(|chunk| chunk.into_par_iter().for_each(drop));
     }
 }
 

@@ -100,3 +100,44 @@ fn test_scan_slow_op_many_chunks() {
         .collect();
     assert_eq!(got, want);
 }
+
+#[test]
+fn test_scan_drops_every_value_once() {
+    // Large enough to take the parallel-drop path for phase-1 data. Every
+    // value created (inputs, intermediates, outputs, identity) must be
+    // dropped exactly once.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CREATED: AtomicUsize = AtomicUsize::new(0);
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+    struct Counted(u64);
+    impl Counted {
+        fn new(x: u64) -> Self {
+            CREATED.fetch_add(1, Ordering::Relaxed);
+            Counted(x)
+        }
+    }
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    let n = 300_000u64;
+    let out: Vec<Counted> = (0..n)
+        .into_par_iter()
+        .map(|i| Counted::new(i % 3))
+        .scan(|a, b| Counted::new(a.0 + b.0), Counted::new(0))
+        .collect();
+    let want: Vec<u64> = (0..n)
+        .scan(0u64, |s, i| {
+            *s += i % 3;
+            Some(*s)
+        })
+        .collect();
+    assert!(out.iter().map(|c| c.0).eq(want));
+    drop(out);
+    assert_eq!(
+        CREATED.load(Ordering::Relaxed),
+        DROPPED.load(Ordering::Relaxed)
+    );
+}
