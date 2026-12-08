@@ -225,7 +225,7 @@ where
     // Flatten into the same representation as the indexed path
     let len = list.iter().map(Vec::len).sum();
     let mut data = Vec::with_capacity(len);
-    let mut chunks = Vec::with_capacity(list.len());
+    let mut chunks: Vec<usize> = Vec::with_capacity(list.len());
     for mut v in list {
         chunks.push(data.len());
         data.append(&mut v);

@@ -7,6 +7,7 @@ pub enum Procs {
     Sequential,
     Parallel,
     ParallelUnindexed,
+    ParallelCloneable,
 }
 
 pub fn scan_sequential<T, P, I>(init: I, id: T, scan_op: P, size: usize) -> Vec<T>
@@ -16,8 +17,9 @@ where
     P: FnMut(&mut T, &T) -> Option<T>,
 {
     let v = vec![init(); size];
-    let scan = v.iter().scan(id, scan_op);
-    scan.collect()
+    let mut out = Vec::with_capacity(size);
+    out.extend(v.iter().scan(id, scan_op));
+    out
 }
 
 /// Force parallel iterator to be unindexed
@@ -50,7 +52,21 @@ where
         true => pi.scan(&scan_op, id),
         false => unindexed(pi).scan(&scan_op, id),
     };
-    scan.with_min_len(size / 100).collect()
+    scan.collect()
+}
+
+/// Same as `scan_parallel`, but with `scan_uncached`. Uses `par_iter().cloned()`
+/// because cloning a `vec::IntoIter` would copy the whole Vec; this way each
+/// element is cloned once per pass instead.
+pub fn scan_parallel_cloneable<T, P, I>(init: I, id: T, scan_op: P, size: usize) -> Vec<T>
+where
+    T: Clone + Send + Sync,
+    I: Fn() -> T,
+    P: Fn(&T, &T) -> T + Sync + Send,
+{
+    let v = vec![init(); size];
+    let pi = v.par_iter().cloned().with_min_len(size / 100);
+    pi.scan_uncached(&scan_op, id).collect()
 }
 
 type Matrix = Array<Wrapping<i32>, Dim<[usize; 2]>>;
@@ -73,6 +89,7 @@ pub fn scan_matmul(procs: Procs, mat_size: usize, size: usize) -> Vec<Matrix> {
         }
         Procs::Parallel => scan_parallel(init, id, |x, y| x.dot(y), size, true),
         Procs::ParallelUnindexed => scan_parallel(init, id, |x, y| x.dot(y), size, false),
+        Procs::ParallelCloneable => scan_parallel_cloneable(init, id, |x, y| x.dot(y), size),
     }
 }
 
@@ -92,5 +109,50 @@ pub fn scan_add(procs: Procs, size: usize) -> Vec<i32> {
         Procs::ParallelUnindexed => {
             scan_parallel(init, id, |x: &i32, y: &i32| *x + *y, size, false)
         }
+        Procs::ParallelCloneable => {
+            scan_parallel_cloneable(init, id, |x: &i32, y: &i32| *x + *y, size)
+        }
     }
+}
+
+pub fn mcss_sequential<I>(input: I) -> i32
+where
+    I: Iterator<Item = i32>,
+{
+    input
+        .map(|x| (x, x.min(0)))
+        .scan((0, 0), |(item1, min1), (item2, min2)| {
+            (*item1, *min1) = ((*item1 + item2), (*item1 + min2).min(*min1));
+            Some((*item1, *min1))
+        })
+        .map(|(item1, min1)| item1 - min1)
+        .fold(i32::MIN, |i1, i2| i1.max(i2))
+}
+
+pub fn mcss<PI>(input: PI) -> i32
+where
+    PI: ParallelIterator<Item = i32>,
+{
+    input
+        .map(|x| (x, x.min(0)))
+        .scan(
+            |(item1, min1), (item2, min2)| ((item1 + item2), (item1 + min2).min(*min1)),
+            (0, 0),
+        )
+        .map(|(item1, min1)| item1 - min1)
+        .reduce(|| i32::MIN, |i1, i2| i1.max(i2))
+}
+
+pub fn mcss_cloneable<PI>(input: PI) -> i32
+where
+    PI: IndexedParallelIterator<Item = i32> + Clone,
+{
+    input
+        .map(|x| (x, x.min(0)))
+        .scan_uncached(
+            |(item1, min1), (item2, min2)| ((item1 + item2), (item1 + min2).min(*min1)),
+            (0, 0),
+        )
+        .map(|(item1, min1)| item1 - min1)
+        .reduce(|| i32::MIN, |i1, i2| i1.max(i2))
 }
