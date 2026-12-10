@@ -54,7 +54,27 @@ Additionally, consider using `scan_uncached` when:
 
 `scan_uncached` requires that the iterator is indexed and cloneable, and it produces unindexed output. However, it can be 25-50% than `scan` by avoiding O(n) intermediate writes.
 
-See https://github.com/rayon-rs/rayon/pull/1036/ for more details on implementation and performance.
+## Implementation
+
+This crate implements a two-sweep version of parallel scan, similar to the one described [here](https://en.wikipedia.org/wiki/Prefix_sum#Shared_memory:_Two-level_algorithm).
+
+Here is a small example of prefix sums:
+```
+Parallel phase 1 - O(N):
+[1, 1, 1, 1, 1, 1, 1, 1, 1]         // Input
+[1, 1, 1], [1, 1, 1, 1], [1, 1]     // Split the input (iterator of size `N`) into `C` chunks.
+[1, 2, 3], [1, 2, 3, 4], [1, 2]     // In parallel, for each chunk, run a sequential `scan`.
+
+Sequential phase - O(C):
+[3, 4, 2]                           // Take the last element of each intemediate scan. 
+[3, 7, 9]                           // Run a sequential `scan` to compute "offsets" for each chunk.
+
+Parallel phase 2 - O(N):
+[1, 2, 3], [1, 2, 3, 4], [1, 2]     // Intermediate data from phase 1
+    +            +          +
+    0            3          7       // Offsets from sequential phase
+[1, 2, 3,   4, 5, 6, 7,   8, 9]     // Add each offset to each element in the corresponding chunk.
+```
 
 ## Tests and Benchmarks
 
