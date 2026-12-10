@@ -75,11 +75,12 @@ pub trait ScanParallelIterator: ParallelIterator {
     /// use rayon::prelude::*;
     /// use rayon_scan::ScanParallelIterator;
     ///
-    /// let max_prefix_sum = [2, -3, 4, -5, 6]
+    /// let max_prefix_sum = [2, -3, 6, -5, 4]
     ///                      .par_iter()
     ///                      .copied()
     ///                      .scan_uncached(|a, b| a + b, 0)
     ///                      .max();
+    /// assert_eq!(max_prefix_sum, Some(5));
     /// ```
     fn scan_uncached<F>(self, scan_op: F, identity: Self::Item) -> ScanUncached<Self, Self::Item, F>
     where
