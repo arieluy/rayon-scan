@@ -17,6 +17,7 @@ rayon = "1.8.1"
 
 [dev-dependencies]
 ndarray = "0.15.6"
+rand = "0.10.4"
 
 [features]
 default = []
