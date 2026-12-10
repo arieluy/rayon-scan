@@ -92,9 +92,7 @@ where
     fn consume(mut self, item: T) -> Self {
         let next = match self.acc.take() {
             None => item,
-            Some(prev) => {
-                (self.scan_op)(&prev, &item)
-            }
+            Some(prev) => (self.scan_op)(&prev, &item),
         };
         self.acc = Some(next);
         self.counter += 1;

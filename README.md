@@ -13,24 +13,46 @@ The main difference of parallel scan is that the operator must be associative. I
 ## Usage
 
 ```rust
-// Iterate over a sequence of numbers `x0, ..., xN`
-// and use scan to compute the partial sums
 use rayon::prelude::*;
 use rayon_scan::ScanParallelIterator;
 
+// Iterate over a sequence of numbers `x0, ..., xN`
+// and use `scan` to compute the partial sums
 let partial_sums = [1, 2, 3, 4, 5]
                     .into_par_iter()       // iterating over i32
                     .scan(|a, b| *a + *b,  // add (&i32, &i32) -> i32
                           0)               // identity
                     .collect::<Vec<i32>>();
 assert_eq!(partial_sums, vec![1, 3, 6, 10, 15]);
+
+// Compute the maximum sum of any prefix of the sequence
+// Use `scan_uncached` for higher perf on memory bound computations
+let max_prefix_sum = [2, -3, 6, -5, 4]
+                      .par_iter()
+                      .copied()
+                      .scan_uncached(|a, b| a + b, 0)
+                      .max();
+assert_eq!(max_prefix_sum, Some(5));
 ```
 
 ## Performance
 
-For a regular prefix sum or product on ints, the parallel overhead is too much to see any improvement with the parallel version. However, sufficently complex operations such as large matrix multiplications can see large performance benefits. 
+For prefix sums on an `IndexedParallelIterator`, the parallel version overtakes the sequential stdlib version around 500k elements, and reaches a max speedup of 5x (on 12 cores) around 10M elements. On an unindexed `ParallelIterator`, the parallel overhead is too much to see any improvement on integer addition.
 
-In order to maximize performance, it is a good idea to limit the amount of splitting, for example by using `.with_min_len()`. Parallel scan has a sequential section which takes linear time in the number of splits.
+<img src="img/scan_add_sweep.png" width="700" alt="Execution time and speedup over sequential of prefix sums, for input sizes from 1k to 100M elements">
+
+Sufficently complex operations such as matrix multiplications can see performance benefits (3-4x speedup on 12 cores) regardless of whether the input is indexed or unindexed.
+
+<img src="img/scan_matmul_sweep.png" width="700" alt="Execution time and speedup over sequential of 20x20 matrix multiplication scans, for input sizes from 10 to 316k matrices">
+
+In order to maximize performance, it is a good idea to limit the amount of splitting, for example by using `.with_min_len()` and tuning the parameter based on input size and machine. Parallel scan has a sequential section which takes linear time in the number of splits.
+
+Additionally, consider using `scan_uncached` when:
+1. the scan op is cheap
+2. the upstream work is also cheap <-- `scan_uncached` does all upstream work *twice*!
+3. the result does not need to be indexed
+
+`scan_uncached` requires that the iterator is indexed and cloneable, and it produces unindexed output. However, it can be 25-50% than `scan` by avoiding O(n) intermediate writes.
 
 See https://github.com/rayon-rs/rayon/pull/1036/ for more details on implementation and performance.
 
@@ -45,7 +67,7 @@ cargo test
 To run benchmarks:
 
 ```
-cargo +nightly test --features "bench"
+cargo +nightly bench --features bench --test bench
 ```
 
 ## License
