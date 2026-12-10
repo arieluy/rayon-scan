@@ -93,8 +93,7 @@ where
         let next = match self.acc.take() {
             None => item,
             Some(prev) => {
-                let next = (self.scan_op)(&prev, &item);
-                next
+                (self.scan_op)(&prev, &item)
             }
         };
         self.acc = Some(next);
@@ -195,7 +194,7 @@ where
     // Pass 2 only splits on pass 1 chunk boundaries, so this can't be an
     // IndexedParallelIterator (whose producers must split at any index).
     // But the length is known, and reporting it lets `collect` write straight
-    // into a preallocated Vec. 
+    // into a preallocated Vec.
     fn opt_len(&self) -> Option<usize> {
         self.bounds.last().copied()
     }

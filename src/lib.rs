@@ -1,9 +1,9 @@
-use self::scan_uncached::ScanUncached;
 use self::scan::Scan;
+use self::scan_uncached::ScanUncached;
 use rayon::prelude::{IndexedParallelIterator, ParallelIterator};
 
-mod scan_uncached;
 mod scan;
+mod scan_uncached;
 
 pub trait ScanParallelIterator: ParallelIterator {
     /// Folds the items in the iterator using `scan_op`, and produces a
@@ -62,30 +62,26 @@ pub trait ScanParallelIterator: ParallelIterator {
     /// Returns an unindexed iterator, but it reports its length, so it can still
     /// be `collect`ed efficiently.
     ///
-    /// Consider using `scan_uncached` when 
+    /// Consider using `scan_uncached` when
     /// (1) the scan op is cheap
     /// (2) the upstream work is also cheap
     /// (3) the result does not need to be indexed.
-    /// 
+    ///
     /// # Examples
-    /// 
+    ///
     /// `scan_uncached` is about 25% faster than `scan` for this op
     /// (with sufficiently large inputs):
     /// ```
     /// use rayon::prelude::*;
     /// use rayon_scan::ScanParallelIterator;
-    /// 
+    ///
     /// let max_prefix_sum = [2, -3, 4, -5, 6]
     ///                      .par_iter()
     ///                      .copied()
     ///                      .scan_uncached(|a, b| a + b, 0)
-    ///                      .max()
+    ///                      .max();
     /// ```
-    fn scan_uncached<F>(
-        self,
-        scan_op: F,
-        identity: Self::Item,
-    ) -> ScanUncached<Self, Self::Item, F>
+    fn scan_uncached<F>(self, scan_op: F, identity: Self::Item) -> ScanUncached<Self, Self::Item, F>
     where
         Self: IndexedParallelIterator + Clone,
         F: Fn(&Self::Item, &Self::Item) -> Self::Item + Sync + Send,

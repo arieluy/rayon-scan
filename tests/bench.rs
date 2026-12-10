@@ -198,7 +198,9 @@ const UPSTREAM_N: usize = 1 << 18; // ~262k
 
 fn upstream_input() -> Vec<i64> {
     let mut rng = StdRng::seed_from_u64(42);
-    (0..UPSTREAM_N).map(|_| rng.random_range(-10..=10)).collect()
+    (0..UPSTREAM_N)
+        .map(|_| rng.random_range(-10..=10))
+        .collect()
 }
 
 #[bench]

@@ -26,9 +26,18 @@ fn test_scan_matmul() {
     let mat_size = 10;
     let v = vec![matrix(mat_size); 100];
     let expected = scan_matmul_sequential(v.iter().cloned(), mat_size);
-    assert_eq!(expected, scan_matmul_parallel(v.par_iter().cloned(), mat_size));
-    assert_eq!(expected, scan_matmul_unindexed(v.par_iter().cloned(), mat_size));
-    assert_eq!(expected, scan_matmul_uncached(v.par_iter().cloned(), mat_size));
+    assert_eq!(
+        expected,
+        scan_matmul_parallel(v.par_iter().cloned(), mat_size)
+    );
+    assert_eq!(
+        expected,
+        scan_matmul_unindexed(v.par_iter().cloned(), mat_size)
+    );
+    assert_eq!(
+        expected,
+        scan_matmul_uncached(v.par_iter().cloned(), mat_size)
+    );
 }
 
 #[test]

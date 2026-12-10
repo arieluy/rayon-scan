@@ -179,6 +179,8 @@ where
         self
     }
 
+    // returns a Vec holding one chunk range, not a Vec of indices
+    #[allow(clippy::single_range_in_vec_init)]
     fn complete(mut self) -> Self::Result {
         if let Some(last) = self.acc.take() {
             self.target[self.written].write(last);
