@@ -175,4 +175,20 @@ mod tests {
         let got = chunk_offsets(totals.len(), |i| &totals[i], &slow, String::new());
         assert_eq!(got, want);
     }
+
+    #[test]
+    fn chunk_offsets_over_budget_after_one_op() {
+        // The first clock check already exceeds the budget: with 2 chunks
+        // nothing is left to do in parallel, with more the rest starts at 1.
+        let slow = |a: &String, b: &String| {
+            std::thread::sleep(PARALLEL_AFTER + Duration::from_micros(10));
+            concat(a, b)
+        };
+        for n in 0..6 {
+            let totals: Vec<String> = (0..n).map(|i| format!("{i},")).collect();
+            let want: Vec<String> = (0..n).map(|i| totals[..i].concat()).collect();
+            let got = chunk_offsets(n, |i| &totals[i], &slow, String::new());
+            assert_eq!(got, want, "n={n}");
+        }
+    }
 }
