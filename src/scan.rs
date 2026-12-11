@@ -179,6 +179,36 @@ where
         self
     }
 
+    // Rayon's default `consume_iter` calls `consume` once per item, which
+    // moves `self` and branches on `acc` every time. Keep `acc` and the write
+    // position in locals for the whole run instead.
+    fn consume_iter<I>(mut self, iter: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+    {
+        let mut iter = iter.into_iter();
+        let mut acc = match self.acc.take() {
+            Some(acc) => acc,
+            None => match iter.next() {
+                Some(first) => first,
+                None => return self,
+            },
+        };
+        // Zip with the remaining slots rather than indexing, so there is no
+        // bounds check per item. If the iterator had more items than slots,
+        // `complete` panics when it writes the last `acc` past the end.
+        let mut written = 0;
+        let slots = self.target[self.written..].iter_mut();
+        for (slot, item) in slots.zip(iter) {
+            let next = (self.scan_op)(&acc, &item);
+            slot.write(std::mem::replace(&mut acc, next));
+            written += 1;
+        }
+        self.written += written;
+        self.acc = Some(acc);
+        self
+    }
+
     // returns a Vec holding one chunk range, not a Vec of indices
     #[allow(clippy::single_range_in_vec_init)]
     fn complete(mut self) -> Self::Result {
@@ -311,6 +341,28 @@ where
             }
         };
         self.acc = Some(next);
+        self
+    }
+
+    // Same as `ScanP1IndexedFolder::consume_iter`, and reserve up front.
+    fn consume_iter<I>(mut self, iter: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+    {
+        let mut iter = iter.into_iter();
+        self.vec.reserve(iter.size_hint().0);
+        let mut acc = match self.acc.take() {
+            Some(acc) => acc,
+            None => match iter.next() {
+                Some(first) => first,
+                None => return self,
+            },
+        };
+        for item in iter {
+            let next = (self.scan_op)(&acc, &item);
+            self.vec.push(std::mem::replace(&mut acc, next));
+        }
+        self.acc = Some(acc);
         self
     }
 

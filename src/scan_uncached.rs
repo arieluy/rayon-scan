@@ -99,6 +99,33 @@ where
         self
     }
 
+    // Keep `acc` and the count in locals for the whole run, instead of
+    // rayon's default of one `consume` call per item.
+    fn consume_iter<I>(mut self, iter: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+    {
+        let mut iter = iter.into_iter();
+        let mut acc = match self.acc.take() {
+            Some(acc) => acc,
+            None => match iter.next() {
+                Some(first) => {
+                    self.counter += 1;
+                    first
+                }
+                None => return self,
+            },
+        };
+        let mut counter = self.counter;
+        for item in iter {
+            acc = (self.scan_op)(&acc, &item);
+            counter += 1;
+        }
+        self.counter = counter;
+        self.acc = Some(acc);
+        self
+    }
+
     fn complete(mut self) -> Self::Result {
         let mut list: LinkedList<(T, usize)> = LinkedList::new();
         if let Some(last) = self.acc.take() {
