@@ -1,3 +1,4 @@
+use crate::offsets::chunk_offsets;
 use rayon::iter::plumbing::*;
 use rayon::prelude::*;
 use std::collections::LinkedList;
@@ -164,15 +165,8 @@ where
         bounds.push(bounds.last().unwrap() + len);
     }
 
-    // Offsets = sequential scan of totals
-    let mut offsets: Vec<T> = Vec::with_capacity(totals.len());
-    if !totals.is_empty() {
-        offsets.push(id);
-        for total in &totals[..totals.len() - 1] {
-            let next = scan_op(offsets.last().unwrap(), total);
-            offsets.push(next);
-        }
-    }
+    // Offsets = exclusive scan of totals
+    let offsets = chunk_offsets(totals.len(), |i| &totals[i], &scan_op, id);
 
     ScanUncached {
         base: pi,

@@ -1,3 +1,4 @@
+use crate::offsets::chunk_offsets;
 use rayon::iter::plumbing::*;
 use rayon::prelude::*;
 use std::collections::LinkedList;
@@ -8,8 +9,9 @@ use std::ops::Range;
 ///
 /// 1. Consumer: Splits the iterator into chunks and (in parallel)
 ///    performs a sequential scan on each chunk.
-/// 2. Sequential section: Takes the last element of each chunk and
-///    performs a sequential scan on these elements -> writes to `offsets`.
+/// 2. Offsets: Takes the last element of each chunk and scans these
+///    elements -> writes to `offsets`. Sequential, unless the op is
+///    expensive enough that it pays to finish in parallel.
 /// 3. Producer: Applies the offsets to the corresponding chunk to compute
 ///    the final result.
 ///
@@ -37,22 +39,14 @@ where
     }
 }
 
-/// Compute the offset for each chunk by performing another sequential scan
-/// on the last value of each chunk
+/// Compute the offset for each chunk: an exclusive scan over the last value
+/// of each chunk
 fn compute_offsets<P, T>(data: &[T], chunks: &[usize], scan_op: &P, id: T) -> Vec<T>
 where
-    P: Fn(&T, &T) -> T,
+    P: Fn(&T, &T) -> T + Sync,
+    T: Send + Sync,
 {
-    let mut offsets: Vec<T> = Vec::with_capacity(chunks.len());
-    if chunks.is_empty() {
-        return offsets;
-    }
-    offsets.push(id);
-    for &start in &chunks[1..] {
-        let next = scan_op(offsets.last().unwrap(), &data[start - 1]);
-        offsets.push(next);
-    }
-    offsets
+    chunk_offsets(chunks.len(), |i| &data[chunks[i + 1] - 1], scan_op, id)
 }
 
 /******* scan part 1, consumer ******/
