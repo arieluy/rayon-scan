@@ -45,7 +45,7 @@ Sufficently complex operations such as matrix multiplications can see performanc
 
 <img src="img/scan_matmul_sweep.png" width="700" alt="Execution time and speedup over sequential of 20x20 matrix multiplication scans, for input sizes from 10 to 316k matrices">
 
-In order to maximize performance, it is a good idea to limit the amount of splitting, for example by using `.with_min_len()` and tuning the parameter based on input size and machine. Parallel scan has a sequential section which takes linear time in the number of splits.
+In order to maximize performance, it is a good idea to limit the amount of splitting, for example by using `.with_min_len()` and tuning the parameter based on input size and machine. Parallel scan has a section between the two parallel phases which takes linear time in the number of splits. It runs sequentially for cheap ops, and switches to parallel when the op is expensive enough that it pays off.
 
 Additionally, consider using `scan_uncached` when:
 1. the scan op is cheap
@@ -65,7 +65,7 @@ Parallel phase 1 - O(N):
 [1, 1, 1], [1, 1, 1, 1], [1, 1]     // Split the input (iterator of size `N`) into `C` chunks.
 [1, 2, 3], [1, 2, 3, 4], [1, 2]     // In parallel, for each chunk, run a sequential `scan`.
 
-Sequential phase - O(C):
+Offsets phase - O(C) (sequential, or parallel for expensive ops):
 [3, 4, 2]                           // Take the last element of each intemediate scan. 
 [3, 7, 9]                           // Run a sequential `scan` to compute "offsets" for each chunk.
 
