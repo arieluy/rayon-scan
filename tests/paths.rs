@@ -39,8 +39,10 @@ const LENS: [usize; 8] = [0, 1, 2, 7, 100, 1000, 4097, 100_003];
 
 #[test]
 fn test_split_shapes() {
-    // Different leaf sizes, and folder entry points that call `consume_iter`
-    // more than once on the same folder (`chain`, `flat_map_iter`).
+    // Different leaf sizes, indexed and unindexed. `chain` with `with_min_len`
+    // folds both halves into one folder, so `consume_iter` runs again with
+    // `acc` already set; the first half is empty for len < 3. `filter` calls
+    // `consume` per item, while `flat_map_iter` passes `consume_iter` through.
     for len in LENS {
         let v: Vec<u64> = (0..len as u64).map(|i| i * 3 % 11).collect();
         let want = prefix_sums(&v);
@@ -58,6 +60,11 @@ fn test_split_shapes() {
         assert_eq!(got, want, "scan chain len={len}");
         let got: Vec<u64> = chained().scan_uncached(add, 0).collect();
         assert_eq!(got, want, "scan_uncached chain len={len}");
+        let got: Vec<u64> = chained()
+            .flat_map_iter(std::iter::once)
+            .scan(add, 0)
+            .collect();
+        assert_eq!(got, want, "unindexed chain len={len}");
 
         let got: Vec<u64> = v
             .par_iter()
