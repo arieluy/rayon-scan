@@ -445,11 +445,21 @@ where
         // Unlike adapters such as `map` or `zip`, there is no inner producer
         // to wrap: the input was consumed in phase 1 and `self` owns the
         // results, so the producer just borrows them for the callback.
+        //
+        // Don't split phase 2 more finely than phase 1 was split: the
+        // average chunk size reflects the granularity the caller asked for
+        // (e.g. via `with_min_len` on the input). Cap it so that a few large
+        // chunks still leave enough pieces to balance across the pool.
+        let len = self.data.len();
+        let avg_chunk = len / self.chunks.len().max(1);
+        let balance_cap = len / (4 * rayon::current_num_threads());
+        let min_len = avg_chunk.min(balance_cap).max(1);
         callback.callback(ScanProducer {
             data: &self.data,
             start: 0,
             chunks: &self.chunks,
             offsets: &self.offsets,
+            min_len,
             scan_op: &self.scan_op,
         })
     }
@@ -462,6 +472,7 @@ struct ScanProducer<'a, T, P> {
     start: usize,
     chunks: &'a [usize],
     offsets: &'a [T],
+    min_len: usize,
     scan_op: &'a P,
 }
 
@@ -487,6 +498,10 @@ where
         }
     }
 
+    fn min_len(&self) -> usize {
+        self.min_len
+    }
+
     /// Split at any element. If the element falls in the middle of a chunk,
     /// give a ref to that chunk & offset to each side
     fn split_at(self, index: usize) -> (Self, Self) {
@@ -501,6 +516,7 @@ where
                 start: self.start,
                 chunks: &self.chunks[..keep],
                 offsets: &self.offsets[..keep],
+                min_len: self.min_len,
                 scan_op: self.scan_op,
             },
             ScanProducer {
@@ -508,6 +524,7 @@ where
                 start: mid,
                 chunks: &self.chunks[k.min(self.chunks.len())..],
                 offsets: &self.offsets[k.min(self.offsets.len())..],
+                min_len: self.min_len,
                 scan_op: self.scan_op,
             },
         )
