@@ -67,12 +67,12 @@ Parallel phase 1 - O(N):
 
 Offsets phase - O(C) (sequential, or parallel for expensive ops):
 [3, 4, 2]                           // Take the last element of each intemediate scan. 
-[3, 7, 9]                           // Run a sequential `scan` to compute "offsets" for each chunk.
+[3, 7, 9]                           // Run a `scan` on these to compute "offsets" for each chunk.
 
 Parallel phase 2 - O(N):
 [1, 2, 3], [1, 2, 3, 4], [1, 2]     // Intermediate data from phase 1
     +            +          +
-    0            3          7       // Offsets from sequential phase
+    0            3          7       // Offsets from the offsets phase
 [1, 2, 3,   4, 5, 6, 7,   8, 9]     // Add each offset to each element in the corresponding chunk.
 ```
 

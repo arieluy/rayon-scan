@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 // (e.g. matrix products) we switch to parallel after a bounded delay.
 const PARALLEL_AFTER: Duration = Duration::from_micros(50);
 
-// After the first few iterations, only read the clock this often. Must be a
-// power of two.
+// Reading the clock costs more than a cheap op, so after the first few
+// iterations only read it this often. Must be a power of two.
 const CLOCK_CHECK_INTERVAL: usize = 16;
 
 // `Instant::now()` panics on targets without a clock, such as
