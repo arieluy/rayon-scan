@@ -2,6 +2,7 @@ use self::scan::Scan;
 use self::scan_uncached::ScanUncached;
 use rayon::prelude::{IndexedParallelIterator, ParallelIterator};
 
+mod offsets;
 mod scan;
 mod scan_uncached;
 

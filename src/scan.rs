@@ -1,3 +1,4 @@
+use crate::offsets::chunk_offsets;
 use rayon::iter::plumbing::*;
 use rayon::prelude::*;
 use std::collections::LinkedList;
@@ -8,8 +9,9 @@ use std::ops::Range;
 ///
 /// 1. Consumer: Splits the iterator into chunks and (in parallel)
 ///    performs a sequential scan on each chunk.
-/// 2. Sequential section: Takes the last element of each chunk and
-///    performs a sequential scan on these elements -> writes to `offsets`.
+/// 2. Offsets: Takes the last element of each chunk and scans these
+///    elements -> writes to `offsets`. Sequential, unless the op is
+///    expensive enough that it pays to finish in parallel.
 /// 3. Producer: Applies the offsets to the corresponding chunk to compute
 ///    the final result.
 ///
@@ -37,22 +39,14 @@ where
     }
 }
 
-/// Compute the offset for each chunk by performing another sequential scan
-/// on the last value of each chunk
+/// Compute the offset for each chunk: an exclusive scan over the last value
+/// of each chunk
 fn compute_offsets<P, T>(data: &[T], chunks: &[usize], scan_op: &P, id: T) -> Vec<T>
 where
-    P: Fn(&T, &T) -> T,
+    P: Fn(&T, &T) -> T + Sync,
+    T: Send + Sync,
 {
-    let mut offsets: Vec<T> = Vec::with_capacity(chunks.len());
-    if chunks.is_empty() {
-        return offsets;
-    }
-    offsets.push(id);
-    for &start in &chunks[1..] {
-        let next = scan_op(offsets.last().unwrap(), &data[start - 1]);
-        offsets.push(next);
-    }
-    offsets
+    chunk_offsets(chunks.len(), |i| &data[chunks[i + 1] - 1], scan_op, id)
 }
 
 /******* scan part 1, consumer ******/
@@ -176,6 +170,36 @@ where
             }
         };
         self.acc = Some(next);
+        self
+    }
+
+    // Rayon's default `consume_iter` calls `consume` once per item, which
+    // moves `self` and branches on `acc` every time. Keep `acc` and the write
+    // position in locals for the whole run instead.
+    fn consume_iter<I>(mut self, iter: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+    {
+        let mut iter = iter.into_iter();
+        let mut acc = match self.acc.take() {
+            Some(acc) => acc,
+            None => match iter.next() {
+                Some(first) => first,
+                None => return self,
+            },
+        };
+        // Zip with the remaining slots rather than indexing, so there is no
+        // bounds check per item. If the iterator had more items than slots,
+        // `complete` panics when it writes the last `acc` past the end.
+        let mut written = 0;
+        let slots = self.target[self.written..].iter_mut();
+        for (slot, item) in slots.zip(iter) {
+            let next = (self.scan_op)(&acc, &item);
+            slot.write(std::mem::replace(&mut acc, next));
+            written += 1;
+        }
+        self.written += written;
+        self.acc = Some(acc);
         self
     }
 
@@ -314,6 +338,28 @@ where
         self
     }
 
+    // Same as `ScanP1IndexedFolder::consume_iter`, and reserve up front.
+    fn consume_iter<I>(mut self, iter: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+    {
+        let mut iter = iter.into_iter();
+        self.vec.reserve(iter.size_hint().0);
+        let mut acc = match self.acc.take() {
+            Some(acc) => acc,
+            None => match iter.next() {
+                Some(first) => first,
+                None => return self,
+            },
+        };
+        for item in iter {
+            let next = (self.scan_op)(&acc, &item);
+            self.vec.push(std::mem::replace(&mut acc, next));
+        }
+        self.acc = Some(acc);
+        self
+    }
+
     fn complete(mut self) -> Self::Result {
         if let Some(last) = self.acc.take() {
             self.vec.push(last);
@@ -393,13 +439,38 @@ where
         // Unlike adapters such as `map` or `zip`, there is no inner producer
         // to wrap: the input was consumed in phase 1 and `self` owns the
         // results, so the producer just borrows them for the callback.
-        callback.callback(ScanProducer {
+        //
+        // Don't split phase 2 more finely than phase 1 was split: the
+        // average chunk size reflects the granularity the caller asked for
+        // (e.g. via `with_min_len` on the input). Cap it so that a few large
+        // chunks still leave enough pieces to balance across the pool.
+        let len = self.data.len();
+        let avg_chunk = len / self.chunks.len().max(1);
+        let balance_cap = len / (4 * rayon::current_num_threads());
+        let min_len = avg_chunk.min(balance_cap).max(1);
+        let output = callback.callback(ScanProducer {
             data: &self.data,
             start: 0,
             chunks: &self.chunks,
             offsets: &self.offsets,
+            min_len,
             scan_op: &self.scan_op,
-        })
+        });
+        drop_data(self.data);
+        output
+    }
+}
+
+// Below this many elements, phase-1 data is dropped on the calling thread:
+// waking the pool would cost more than the drops themselves.
+const PARALLEL_DROP_MIN_LEN: usize = 1 << 17;
+
+// Drop phase-1 data. For types with drop glue (`String`, `Box`, matrices, ...)
+// freeing every intermediate value on one thread can take a large share of
+// the whole scan, so do it in parallel for large inputs.
+fn drop_data<T: Send>(data: Vec<T>) {
+    if std::mem::needs_drop::<T>() && data.len() >= PARALLEL_DROP_MIN_LEN {
+        data.into_par_iter().for_each(drop);
     }
 }
 
@@ -410,6 +481,7 @@ struct ScanProducer<'a, T, P> {
     start: usize,
     chunks: &'a [usize],
     offsets: &'a [T],
+    min_len: usize,
     scan_op: &'a P,
 }
 
@@ -435,6 +507,10 @@ where
         }
     }
 
+    fn min_len(&self) -> usize {
+        self.min_len
+    }
+
     /// Split at any element. If the element falls in the middle of a chunk,
     /// give a ref to that chunk & offset to each side
     fn split_at(self, index: usize) -> (Self, Self) {
@@ -449,6 +525,7 @@ where
                 start: self.start,
                 chunks: &self.chunks[..keep],
                 offsets: &self.offsets[..keep],
+                min_len: self.min_len,
                 scan_op: self.scan_op,
             },
             ScanProducer {
@@ -456,6 +533,7 @@ where
                 start: mid,
                 chunks: &self.chunks[k.min(self.chunks.len())..],
                 offsets: &self.offsets[k.min(self.offsets.len())..],
+                min_len: self.min_len,
                 scan_op: self.scan_op,
             },
         )

@@ -1,3 +1,4 @@
+use crate::offsets::chunk_offsets;
 use rayon::iter::plumbing::*;
 use rayon::prelude::*;
 use std::collections::LinkedList;
@@ -99,6 +100,33 @@ where
         self
     }
 
+    // Keep `acc` and the count in locals for the whole run, instead of
+    // rayon's default of one `consume` call per item.
+    fn consume_iter<I>(mut self, iter: I) -> Self
+    where
+        I: IntoIterator<Item = T>,
+    {
+        let mut iter = iter.into_iter();
+        let mut acc = match self.acc.take() {
+            Some(acc) => acc,
+            None => match iter.next() {
+                Some(first) => {
+                    self.counter += 1;
+                    first
+                }
+                None => return self,
+            },
+        };
+        let mut counter = self.counter;
+        for item in iter {
+            acc = (self.scan_op)(&acc, &item);
+            counter += 1;
+        }
+        self.counter = counter;
+        self.acc = Some(acc);
+        self
+    }
+
     fn complete(mut self) -> Self::Result {
         let mut list: LinkedList<(T, usize)> = LinkedList::new();
         if let Some(last) = self.acc.take() {
@@ -137,15 +165,8 @@ where
         bounds.push(bounds.last().unwrap() + len);
     }
 
-    // Offsets = sequential scan of totals
-    let mut offsets: Vec<T> = Vec::with_capacity(totals.len());
-    if !totals.is_empty() {
-        offsets.push(id);
-        for total in &totals[..totals.len() - 1] {
-            let next = scan_op(offsets.last().unwrap(), total);
-            offsets.push(next);
-        }
-    }
+    // Offsets = exclusive scan of totals
+    let offsets = chunk_offsets(totals.len(), |i| &totals[i], &scan_op, id);
 
     ScanUncached {
         base: pi,

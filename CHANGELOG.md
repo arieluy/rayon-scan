@@ -10,6 +10,12 @@
 ### Changed
 - `scan` now returns an `IndexedParallelIterator`, even for unindexed input.
 - `scan` runs a faster implementation when its input is indexed.
+- Faster `scan` and `scan_uncached`:
+  - phase 1 keeps its accumulator in a local for each run of items;
+  - the output of `scan` is not split more finely than its input was, unless
+    that leaves too few pieces to balance across threads;
+  - chunk offsets are computed in parallel when the op is expensive;
+  - intermediate results that need dropping are dropped in parallel for large inputs.
 
 ## [0.1.1] - 2024-02-01
 
